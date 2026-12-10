@@ -15,9 +15,9 @@ const handRoll = 75 * Math.PI / 180
 // Home-screen bracelet controls. Position uses scene units (XYZ); rotation uses
 // degrees. Adjust these directly; the bracelet never reads hand.glb or its bones.
 const HOME_BRACELET_CONTROLS = {
-  position: { x: 7.8, y: 0.2, z: 0 },
-  rotationDegrees: { x: 0, y: 90, z: 90 },
-  scale: 0.55,
+  position: { x: 8.5, y: 0, z: -0.1 },
+  rotationDegrees: { x: -20, y: 0, z: 81 },
+  scale: 0.61,
 }
 
 // Set the total axial width in model centimetres here. Buttons/panels follow the
@@ -38,20 +38,39 @@ function getBraceletWidthLayout(widthCm: number) {
 }
 
 // Change this one value to set the bracelet's width in centimetres.
-const BRACELET_WIDTH_CM = 4
+const BRACELET_WIDTH_CM = 5
 const braceletWidth = getBraceletWidthLayout(BRACELET_WIDTH_CM)
 
 function getHomeBraceletTransform() {
+  const { x, y, z } = HOME_BRACELET_CONTROLS.rotationDegrees;
+
+  // Rotația de bază: X și Z
+  const baseRotation = new Quaternion().setFromEuler(
+    new Euler(
+      x * Math.PI / 180,
+      0,
+      z * Math.PI / 180,
+      'ZYX'
+    )
+  );
+
+  // Rotație Y independentă, în coordonatele grupului părinte
+  const yRotation = new Quaternion().setFromAxisAngle(
+    new Vector3(0, 1, 0),
+    y * Math.PI / 180
+  );
+
   return {
-    position: new Vector3(HOME_BRACELET_CONTROLS.position.x, HOME_BRACELET_CONTROLS.position.y, HOME_BRACELET_CONTROLS.position.z),
-    rotation: new Quaternion().setFromEuler(new Euler(
-      HOME_BRACELET_CONTROLS.rotationDegrees.x * Math.PI / 180,
-      HOME_BRACELET_CONTROLS.rotationDegrees.y * Math.PI / 180,
-      HOME_BRACELET_CONTROLS.rotationDegrees.z * Math.PI / 180,
-      'ZYX',
-    )),
+    position: new Vector3(
+      HOME_BRACELET_CONTROLS.position.x,
+      HOME_BRACELET_CONTROLS.position.y,
+      HOME_BRACELET_CONTROLS.position.z
+    ),
+
+    rotation: yRotation.multiply(baseRotation),
+
     scale: HOME_BRACELET_CONTROLS.scale,
-  }
+  };
 }
 
 function makePanelGeometry(panelRadius: number, panelStart: number, panelEnd: number) {
@@ -79,17 +98,17 @@ function makePanelGeometry(panelRadius: number, panelStart: number, panelEnd: nu
   return geometry
 }
 
-function Panel({ index, active, onSelect, panelRadius, panelStart, panelEnd, buttonScale }: { index: number; active: number; onSelect: (index: number) => void; panelRadius: number; panelStart: number; panelEnd: number; buttonScale: number }) {
+function Panel({ index, active, onNavigate, panelRadius, panelStart, panelEnd, buttonScale }: { index: number; active: number; onNavigate: (index: number) => void; panelRadius: number; panelStart: number; panelEnd: number; buttonScale: number }) {
   const panel = destinations[index]
   const geometry = useMemo(() => makePanelGeometry(panelRadius, panelStart, panelEnd), [panelRadius, panelStart, panelEnd])
   const isActive = index === active
   const labelCenter = (panelStart + panelEnd) / 2
-  return <group rotation={[0, index * step, 0]}>
-    <mesh geometry={geometry} castShadow receiveShadow onClick={(event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onSelect(index) }}>
+  return <group rotation={[0, index * step, 0]} onPointerDown={(event) => event.stopPropagation()}>
+    <mesh geometry={geometry} castShadow receiveShadow onClick={(event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onNavigate(index) }}>
       <meshStandardMaterial color={isActive ? '#292216' : '#151515'} metalness={.82} roughness={.26} emissive={isActive ? '#5b4318' : '#120e08'} emissiveIntensity={isActive ? .35 : .08} side={2} />
     </mesh>
-    <Text position={[0, labelCenter + .17 * buttonScale, panelRadius + .045]} fontSize={.34 * buttonScale} color={isActive ? '#e5c36a' : '#a98235'} anchorX="center" anchorY="middle">{panel.glyph}</Text>
-    <Text position={[0, labelCenter - .2 * buttonScale, panelRadius + .045]} fontSize={(panel.label.length > 7 ? .13 : .16) * buttonScale} color="#eae5da" anchorX="center" anchorY="middle" letterSpacing={-.025}>{panel.label}</Text>
+    <Text position={[0, labelCenter + .17 * buttonScale, panelRadius + .045]} fontSize={.60 * buttonScale} color={isActive ? '#e5c36a' : '#a98235'} anchorX="center" anchorY="middle">{panel.glyph}</Text>
+    <Text position={[0, labelCenter - .2 * buttonScale, panelRadius + .045]} fontSize={(panel.label.length > 7 ? .22 : .26) * buttonScale} color="#eae5da" anchorX="center" anchorY="middle" letterSpacing={-.025}>{panel.label}</Text>
   </group>
 }
 
@@ -105,7 +124,6 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
   const target = useRef(handRoll - active * step)
   // Keep the unwrapped step count so crossing the last/first panel never reverses or jumps.
   const stepPosition = useRef(active)
-  const pendingRoute = useRef<number | null>(null)
   const wristRadius = 2.8
   const innerRadius = wristRadius * .95
   const outerRadius = innerRadius + .28
@@ -132,26 +150,10 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     })
   }, [])
 
-  useLayoutEffect(() => {
-    const count = destinations.length
-    const normalizedCurrent = ((stepPosition.current % count) + count) % count
-    const normalizedTarget = ((active % count) + count) % count
-    const forward = (normalizedTarget - normalizedCurrent + count) % count
-    const delta = forward <= count / 2 ? forward : forward - count
-    stepPosition.current += delta
-    target.current = handRoll - stepPosition.current * step
-  }, [active])
-
-  const select = (index: number, navigate = true) => {
+  const rotateByStep = (direction: number) => {
     if (phase !== 'HOME' && phase !== 'LIVE') return
-    const count = destinations.length
-    const normalized = ((index % count) + count) % count
-    const current = ((stepPosition.current % count) + count) % count
-    const forward = (normalized - current + count) % count
-    const delta = forward <= count / 2 ? forward : forward - count
-    stepPosition.current += delta
+    stepPosition.current += direction
     target.current = handRoll - stepPosition.current * step
-    pendingRoute.current = navigate ? normalized : null
   }
 
   useFrame((_, delta) => {
@@ -226,17 +228,11 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     if (drag.current) return
     const difference = target.current - root.current.rotation.y
     root.current.rotation.y += difference * (1 - Math.exp(-8 * delta))
-    if (Math.abs(difference) < .008 && pendingRoute.current !== null) {
-      const page = pendingRoute.current
-      pendingRoute.current = null
-      if (phase === 'HOME' || phase === 'LIVE') onSelect(page)
-    }
   })
 
   const pointerDown = (event: ThreeEvent<PointerEvent>) => {
     if (phase !== 'HOME' && phase !== 'LIVE') return
     event.stopPropagation()
-    pendingRoute.current = null
     const pointerTarget = event.nativeEvent.target
     if (pointerTarget instanceof Element) pointerTarget.setPointerCapture(event.pointerId)
     const now = performance.now()
@@ -261,13 +257,11 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     drag.current = null
     stepPosition.current = Math.round((handRoll - projected) / step)
     target.current = handRoll - stepPosition.current * step
-    pendingRoute.current = null
   }
   const wheel = (event: ThreeEvent<WheelEvent>) => {
     if (phase !== 'HOME' && phase !== 'LIVE') return
     event.stopPropagation()
-    const current = ((stepPosition.current % destinations.length) + destinations.length) % destinations.length
-    select(current + (event.deltaY > 0 ? 1 : -1), false)
+    rotateByStep(event.deltaY > 0 ? 1 : -1)
   }
   return <group ref={anchor} name="IndependentBraceletObject">
     <group ref={root} name="BraceletRotation" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onWheel={wheel}>
@@ -278,7 +272,7 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
       <torusGeometry args={[outerRadius - .04, .045, 12, 128]} />
       <meshStandardMaterial color="#a98235" metalness={.94} roughness={.22} />
     </mesh>)}
-    {destinations.map((destination, index) => <Panel key={destination.id} index={index} active={active} onSelect={select} panelRadius={panelRadius} panelStart={panelStart} panelEnd={panelEnd} buttonScale={buttonScale} />)}
+    {destinations.map((destination, index) => <Panel key={destination.id} index={index} active={active} onNavigate={onSelect} panelRadius={panelRadius} panelStart={panelStart} panelEnd={panelEnd} buttonScale={buttonScale} />)}
     </group>
   </group>
 }
