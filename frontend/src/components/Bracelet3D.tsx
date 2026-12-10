@@ -2,15 +2,57 @@ import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import type { ThreeEvent } from '@react-three/fiber'
 import { Text } from '@react-three/drei'
-import { Bone, BufferGeometry, Float32BufferAttribute, Group, LatheGeometry, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector2, Vector3 } from 'three'
+import { BufferGeometry, Float32BufferAttribute, Group, LatheGeometry, Matrix4, Mesh, MeshStandardMaterial, Quaternion, Vector2, Vector3, Euler } from 'three'
 import { useThree } from '@react-three/fiber'
 import { destinations } from '../content'
 
 export type SceneTransitionPhase = 'HOME' | 'ENTERING_BRACELET' | 'ENTERING_OVERLAP' | 'ENTERING_HAND' | 'LIVE' | 'RETURNING_HAND' | 'RETURNING_BRACELET'
 
 const step = Math.PI * 2 / destinations.length
-// The bracelet inherits the hand's -75° axial roll, so compensate to face the camera.
+// Initial carousel angle for the bracelet buttons.
 const handRoll = 75 * Math.PI / 180
+
+// Home-screen bracelet controls. Position uses scene units (XYZ); rotation uses
+// degrees. Adjust these directly; the bracelet never reads hand.glb or its bones.
+const HOME_BRACELET_CONTROLS = {
+  position: { x: 7.8, y: 0.2, z: 0 },
+  rotationDegrees: { x: 0, y: 90, z: 90 },
+  scale: 0.55,
+}
+
+// Set the total axial width in model centimetres here. Buttons/panels follow the
+// same range; the ring radius stays fixed and the scene scale is applied once.
+function getBraceletWidthLayout(widthCm: number) {
+  const totalWidth = Math.max(0.8, widthCm)
+  const wristSide = Math.min(0.18, totalWidth * 0.2)
+  const elbowSide = totalWidth - wristSide
+  const edgeInset = Math.min(0.12, totalWidth * 0.08)
+  return {
+    wristSide,
+    elbowSide,
+    edgeInset,
+    buttonScale: Math.min(1.35, Math.sqrt(totalWidth / 3.2)),
+    panelStart: -elbowSide,
+    panelEnd: wristSide,
+  }
+}
+
+// Change this one value to set the bracelet's width in centimetres.
+const BRACELET_WIDTH_CM = 4
+const braceletWidth = getBraceletWidthLayout(BRACELET_WIDTH_CM)
+
+function getHomeBraceletTransform() {
+  return {
+    position: new Vector3(HOME_BRACELET_CONTROLS.position.x, HOME_BRACELET_CONTROLS.position.y, HOME_BRACELET_CONTROLS.position.z),
+    rotation: new Quaternion().setFromEuler(new Euler(
+      HOME_BRACELET_CONTROLS.rotationDegrees.x * Math.PI / 180,
+      HOME_BRACELET_CONTROLS.rotationDegrees.y * Math.PI / 180,
+      HOME_BRACELET_CONTROLS.rotationDegrees.z * Math.PI / 180,
+      'ZYX',
+    )),
+    scale: HOME_BRACELET_CONTROLS.scale,
+  }
+}
 
 function makePanelGeometry(panelRadius: number, panelStart: number, panelEnd: number) {
   const geometry = new BufferGeometry()
@@ -37,7 +79,7 @@ function makePanelGeometry(panelRadius: number, panelStart: number, panelEnd: nu
   return geometry
 }
 
-function Panel({ index, active, onSelect, panelRadius, panelStart, panelEnd }: { index: number; active: number; onSelect: (index: number) => void; panelRadius: number; panelStart: number; panelEnd: number }) {
+function Panel({ index, active, onSelect, panelRadius, panelStart, panelEnd, buttonScale }: { index: number; active: number; onSelect: (index: number) => void; panelRadius: number; panelStart: number; panelEnd: number; buttonScale: number }) {
   const panel = destinations[index]
   const geometry = useMemo(() => makePanelGeometry(panelRadius, panelStart, panelEnd), [panelRadius, panelStart, panelEnd])
   const isActive = index === active
@@ -46,13 +88,14 @@ function Panel({ index, active, onSelect, panelRadius, panelStart, panelEnd }: {
     <mesh geometry={geometry} castShadow receiveShadow onClick={(event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onSelect(index) }}>
       <meshStandardMaterial color={isActive ? '#292216' : '#151515'} metalness={.82} roughness={.26} emissive={isActive ? '#5b4318' : '#120e08'} emissiveIntensity={isActive ? .35 : .08} side={2} />
     </mesh>
-    <Text position={[0, labelCenter + .17, panelRadius + .045]} fontSize={.34} color={isActive ? '#e5c36a' : '#a98235'} anchorX="center" anchorY="middle">{panel.glyph}</Text>
-    <Text position={[0, labelCenter - .2, panelRadius + .045]} fontSize={panel.label.length > 7 ? .13 : .16} color="#eae5da" anchorX="center" anchorY="middle" letterSpacing={-.025}>{panel.label}</Text>
+    <Text position={[0, labelCenter + .17 * buttonScale, panelRadius + .045]} fontSize={.34 * buttonScale} color={isActive ? '#e5c36a' : '#a98235'} anchorX="center" anchorY="middle">{panel.glyph}</Text>
+    <Text position={[0, labelCenter - .2 * buttonScale, panelRadius + .045]} fontSize={(panel.label.length > 7 ? .13 : .16) * buttonScale} color="#eae5da" anchorX="center" anchorY="middle" letterSpacing={-.025}>{panel.label}</Text>
   </group>
 }
 
-export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnComplete, wristBone, wristRadius }: { active: number; phase: SceneTransitionPhase; onSelect: (index: number) => void; onExitComplete: () => void; onReturnComplete: () => void; wristBone: Bone | null; wristRadius: number }) {
+export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnComplete }: { active: number; phase: SceneTransitionPhase; onSelect: (index: number) => void; onExitComplete: () => void; onReturnComplete: () => void }) {
   const { viewport } = useThree()
+  const homeTransform = useMemo(() => getHomeBraceletTransform(), [])
   const anchor = useRef<Group>(null)
   const root = useRef<Group>(null)
   const glowMaterials = useRef<{ material: MeshStandardMaterial; base: number }[]>([])
@@ -63,19 +106,17 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
   // Keep the unwrapped step count so crossing the last/first panel never reverses or jumps.
   const stepPosition = useRef(active)
   const pendingRoute = useRef<number | null>(null)
-  const innerRadius = wristRadius + .08
+  const wristRadius = 2.8
+  const innerRadius = wristRadius * .95
   const outerRadius = innerRadius + .28
   const panelRadius = outerRadius + .10
-  // The sleeve extends along the forearm (local -Y maps toward screen-right)
-  // while keeping the wrist-side edge fixed at the original 0.71-unit point.
-  const wristSide = .71
-  const forearmSide = 3.3
+  const { wristSide, elbowSide, edgeInset, panelStart, panelEnd, buttonScale } = braceletWidth
   const profile = useMemo(() => new LatheGeometry([
-    new Vector2(innerRadius, -forearmSide), new Vector2(outerRadius - .08, -forearmSide),
-    new Vector2(outerRadius, -forearmSide + .08), new Vector2(outerRadius, wristSide - .08),
+    new Vector2(innerRadius, -elbowSide), new Vector2(outerRadius - .08, -elbowSide),
+    new Vector2(outerRadius, -elbowSide + .08), new Vector2(outerRadius, wristSide - .08),
     new Vector2(outerRadius - .08, wristSide), new Vector2(innerRadius, wristSide),
-    new Vector2(innerRadius - .02, wristSide - .07), new Vector2(innerRadius - .02, -forearmSide + .07),
-  ], 128), [innerRadius, outerRadius])
+    new Vector2(innerRadius - .02, wristSide - .07), new Vector2(innerRadius - .02, -elbowSide + .07),
+  ], 128), [innerRadius, outerRadius, elbowSide, wristSide])
 
   useLayoutEffect(() => {
     if (root.current) root.current.rotation.y = target.current
@@ -118,9 +159,9 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     const parent = anchor.current.parent
     if (!parent) return
     parent.updateWorldMatrix(true, false)
-    const wristPosition = wristBone ? wristBone.getWorldPosition(new Vector3()) : new Vector3()
+    const wristPosition = homeTransform.position.clone()
     parent.worldToLocal(wristPosition)
-    wristPosition.y += .45
+    const wristRotation = homeTransform.rotation.clone()
 
     const animation = transition.current
     if (animation.phase !== phase) {
@@ -139,8 +180,8 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     let glow = 1
     if (phase === 'HOME') {
       anchor.current.position.copy(wristPosition)
-      anchor.current.quaternion.identity()
-      anchor.current.scale.setScalar(1)
+      anchor.current.quaternion.copy(wristRotation)
+      anchor.current.scale.setScalar(homeTransform.scale)
       exitWorldMatrix.current = null
     } else if (phase === 'ENTERING_BRACELET' || (phase === 'ENTERING_OVERLAP' && !exitWorldMatrix.current) || phase === 'RETURNING_BRACELET') {
       const isExiting = phase === 'ENTERING_BRACELET' || phase === 'ENTERING_OVERLAP'
@@ -161,13 +202,13 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
         }
       } else {
         anchor.current.position.lerpVectors(animation.fromPosition, wristPosition, eased)
-        anchor.current.quaternion.slerpQuaternions(animation.fromQuaternion, new Quaternion(), eased)
-        anchor.current.scale.lerpVectors(animation.fromScale, new Vector3(1, 1, 1), eased)
+        anchor.current.quaternion.slerpQuaternions(animation.fromQuaternion, homeTransform.rotation, eased)
+        anchor.current.scale.lerpVectors(animation.fromScale, new Vector3(homeTransform.scale, homeTransform.scale, homeTransform.scale), eased)
         glow = eased
         if (animation.progress >= 1 && !animation.completed) {
           anchor.current.position.copy(wristPosition)
-          anchor.current.quaternion.identity()
-          anchor.current.scale.setScalar(1)
+          anchor.current.quaternion.copy(homeTransform.rotation)
+          anchor.current.scale.setScalar(homeTransform.scale)
           animation.completed = true
           onReturnComplete()
         }
@@ -178,6 +219,7 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
       glow = 0
     } else {
       anchor.current.position.copy(wristPosition)
+      anchor.current.quaternion.copy(wristRotation)
     }
     for (const { material, base } of glowMaterials.current) material.emissiveIntensity = base * glow
 
@@ -227,16 +269,16 @@ export function Bracelet3D({ active, phase, onSelect, onExitComplete, onReturnCo
     const current = ((stepPosition.current % destinations.length) + destinations.length) % destinations.length
     select(current + (event.deltaY > 0 ? 1 : -1), false)
   }
-  return <group ref={anchor} name="BraceletAnchor">
-    <group ref={root} name="BraceletRotation" scale={0.742217649903} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onWheel={wheel}>
+  return <group ref={anchor} name="IndependentBraceletObject">
+    <group ref={root} name="BraceletRotation" onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp} onWheel={wheel}>
     <mesh geometry={profile} castShadow receiveShadow>
       <meshStandardMaterial color="#151515" metalness={.94} roughness={.2} />
     </mesh>
-    {[-forearmSide + .12, wristSide - .12].map(y => <mesh key={y} position={[0, y, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
+    {[-elbowSide + edgeInset, wristSide - edgeInset].map(y => <mesh key={y} position={[0, y, 0]} rotation={[Math.PI / 2, 0, 0]} castShadow receiveShadow>
       <torusGeometry args={[outerRadius - .04, .045, 12, 128]} />
       <meshStandardMaterial color="#a98235" metalness={.94} roughness={.22} />
     </mesh>)}
-    {destinations.map((destination, index) => <Panel key={destination.id} index={index} active={active} onSelect={select} panelRadius={panelRadius} panelStart={-forearmSide} panelEnd={wristSide} />)}
+    {destinations.map((destination, index) => <Panel key={destination.id} index={index} active={active} onSelect={select} panelRadius={panelRadius} panelStart={panelStart} panelEnd={panelEnd} buttonScale={buttonScale} />)}
     </group>
   </group>
 }

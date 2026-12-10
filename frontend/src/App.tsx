@@ -2,7 +2,7 @@ import { Canvas } from '@react-three/fiber'
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useGLTF } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
-import { AdditiveBlending, ACESFilmicToneMapping, AmbientLight, Bone, Box3, BufferGeometry, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, Group, HemisphereLight, Mesh, MeshBasicMaterial, PMREMGenerator, PointLight, Quaternion, Raycaster, SRGBColorSpace, Vector3 } from 'three'
+import { AdditiveBlending, ACESFilmicToneMapping, AmbientLight, Bone, Box3, BufferGeometry, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, Group, HemisphereLight, Mesh, MeshBasicMaterial, PMREMGenerator, PointLight, Quaternion, Raycaster, SRGBColorSpace, SkinnedMesh, Vector3 } from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Activity, Cpu, Languages, ShoppingBag, UsersRound } from 'lucide-react'
@@ -51,6 +51,28 @@ function EditorialPage({ id }: { id: DestinationId }) {
 function resolveRouteIndex(pathname: string) {
   const slug = pathname.replace(/^\/+|\/+$/g, '')
   return destinations.findIndex((destination) => destination.id === slug)
+}
+
+// Home-screen layout controls. Edit these numbers to move/rotate/scale the hand.
+// Position is relative to the visible viewport; rotation values are degrees.
+const HOME_HAND_CONTROLS = {
+  // Scene coordinates: X = left/right, Y = up/down, Z = toward/away from camera.
+  position: { x: 6, y: -1.5, z: -1 },
+  rotationDegrees: { x: 90, y: 95, z: -90 },
+  scaleMultiplier: 1,
+}
+
+function getHomeHandTransform(viewport: { width: number; height: number }, center: Vector3, size: Vector3) {
+  const scale = Math.min(viewport.width * 0.68 / size.y, viewport.height * 0.68 / size.x) * HOME_HAND_CONTROLS.scaleMultiplier
+  const quaternion = new Quaternion().setFromEuler(new Euler(
+    HOME_HAND_CONTROLS.rotationDegrees.x * Math.PI / 180,
+    HOME_HAND_CONTROLS.rotationDegrees.y * Math.PI / 180,
+    HOME_HAND_CONTROLS.rotationDegrees.z * Math.PI / 180,
+    'ZYX',
+  ))
+  const centerOffset = center.clone().applyQuaternion(quaternion).multiplyScalar(scale)
+  const position = new Vector3(HOME_HAND_CONTROLS.position.x, HOME_HAND_CONTROLS.position.y, HOME_HAND_CONTROLS.position.z).sub(centerOffset)
+  return { position, quaternion, scale }
 }
 
 function LightTriangle({ source, fromX, toX, opacity, fade, phase }: { source: Vector3; fromX: number; toX: number; opacity: number; fade: React.RefObject<number>; phase: SceneTransitionPhase }) {
@@ -228,53 +250,31 @@ function CameraTransition({ phase }: { phase: SceneTransitionPhase }) {
 
 function HandModel({ active, phase, onSelect, onBraceletExitComplete, onBraceletReturnComplete, onHandLiveComplete, onHandHomeComplete }: { active: number; phase: SceneTransitionPhase; onSelect: (index: number) => void; onBraceletExitComplete: () => void; onBraceletReturnComplete: () => void; onHandLiveComplete: () => void; onHandHomeComplete: () => void }) {
   const { scene } = useGLTF('/models/hand.glb')
-  const { viewport, size, gl } = useThree()
+  const { viewport, gl } = useThree()
   const isLive = phase === 'ENTERING_OVERLAP' || phase === 'ENTERING_HAND' || phase === 'LIVE'
   const assemblyRoot = useRef<Group>(null)
   const homeTransform = useRef<{ position: Vector3; scale: number; quaternion: Quaternion } | null>(null)
   const transition = useRef<{ live: boolean; progress: number; fromPosition: Vector3; fromScale: Vector3; fromQuaternion: Quaternion; completed: boolean } | null>(null)
   const handRotationOffset = useRef(new Quaternion())
-  const homeQuaternion = useMemo(() => new Quaternion().setFromEuler(new Euler(14 * Math.PI / 180, 0, Math.PI / 2 - 0.105)), [])
   const liveQuaternion = useMemo(() => new Quaternion()
-    .setFromEuler(new Euler(0 * Math.PI / 180, 0, 0))
-    .multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2)), [])
+    .setFromAxisAngle(new Vector3(0, 1, 0), 15 * Math.PI / 180), [])
+  // Keep the palm facing the viewer and turn the fingers up and toward the left,
+  // matching the hand pose used in the home-screen reference.
   const dimensions = useMemo(() => {
     scene.updateWorldMatrix(true, true)
     const bounds = new Box3().setFromObject(scene)
-    const wrist = scene.getObjectByName('radius_ulna')
-    const wristBone = wrist instanceof Bone ? wrist : null
-    let wristRadius = 2.8
-    if (wristBone) {
-      const wristCenter = scene.worldToLocal(wristBone.getWorldPosition(new Vector3()))
-      const radii: number[] = []
-      const point = new Vector3()
-      scene.traverse((object) => {
-        if (!(object instanceof Mesh) || object.name !== 'Hand') return
-        const position = object.geometry.getAttribute('position')
-        for (let i = 0; i < position.count; i++) {
-          point.fromBufferAttribute(position, i)
-          object.localToWorld(point)
-          scene.worldToLocal(point)
-          if (Math.abs(point.y - wristCenter.y) < .65) radii.push(Math.hypot(point.x - wristCenter.x, point.z - wristCenter.z))
-        }
-      })
-      if (radii.length > 8) {
-        radii.sort((a, b) => a - b)
-        wristRadius = radii[Math.floor((radii.length - 1) * .94)]
-      }
-    }
-    return { size: bounds.getSize(new Vector3()), center: bounds.getCenter(new Vector3()), wristBone, wristRadius }
+    const size = bounds.getSize(new Vector3())
+    return { size, center: bounds.getCenter(new Vector3()) }
   }, [scene])
   // The GLB's long axis is Y (wrist at y≈0, fingertips toward y≈23).
   // Home uses a horizontal composition; Live uses the upright composition from the reference.
-  const scale = Math.min(viewport.width * 0.62 / dimensions.size.y, viewport.height * 0.74 / dimensions.size.x) * 1.1
+  const homeLayout = useMemo(() => getHomeHandTransform(viewport, dimensions.center, dimensions.size), [viewport, dimensions])
+  const scale = homeLayout.scale
   const liveScale = Math.min(viewport.height * 0.62 / dimensions.size.y, viewport.width * 0.38 / dimensions.size.x)
-  const shiftLeft = viewport.width * (76 / size.width)
-  const yOffset = -dimensions.center.x * scale
-  const homePosition = useMemo(() => new Vector3(viewport.width / 2 - viewport.width * 0.035 - shiftLeft, yOffset - viewport.height * 0.075, 0), [viewport.width, viewport.height, shiftLeft, yOffset])
+  const homeQuaternion = homeLayout.quaternion
+  const homePosition = homeLayout.position
   const livePosition = useMemo(() => {
-    const centerOffset = dimensions.center.clone().applyAxisAngle(new Vector3(0, 1, 0), -75 * Math.PI / 180)
-    centerOffset.applyQuaternion(liveQuaternion).multiplyScalar(liveScale)
+    const centerOffset = dimensions.center.clone().applyQuaternion(liveQuaternion).multiplyScalar(liveScale)
     return new Vector3(-centerOffset.x - viewport.width * 0.018, -centerOffset.y - viewport.height * 0.075, -centerOffset.z)
   }, [dimensions, liveQuaternion, liveScale, viewport.height, viewport.width])
   const neutralPose = useMemo(() => {
@@ -289,7 +289,7 @@ function HandModel({ active, phase, onSelect, onBraceletExitComplete, onBracelet
       if (!(object instanceof Mesh)) return
       object.castShadow = true
       object.receiveShadow = true
-      if (object.name !== 'Hand') return
+      if (!(object instanceof SkinnedMesh)) return
       const materials = Array.isArray(object.material) ? object.material : [object.material]
       for (const material of materials) {
         const skinMaterial = material as typeof material & { roughness?: number; envMapIntensity?: number }
@@ -412,12 +412,12 @@ function HandModel({ active, phase, onSelect, onBraceletExitComplete, onBracelet
       }
     }
   })
-  return <group ref={assemblyRoot} name="HandAssemblyRoot" position={homePosition} rotation={[14 * Math.PI / 180, 0, Math.PI / 2 - 0.105]} scale={scale}>
-    <group name="HandSkeletonAndArm" rotation={[0, -75 * Math.PI / 180, 0]}>
-      <primitive object={scene} />
-      <Bracelet3D active={active} phase={phase} onSelect={onSelect} onExitComplete={onBraceletExitComplete} onReturnComplete={onBraceletReturnComplete} wristBone={dimensions.wristBone} wristRadius={dimensions.wristRadius} />
-    </group>
+  return <>
+  <group ref={assemblyRoot} name="HandAssemblyRoot" position={homePosition} quaternion={homeQuaternion} scale={scale}>
+    <group name="HandSkeletonAndArm"><primitive object={scene} /></group>
   </group>
+  <Bracelet3D active={active} phase={phase} onSelect={onSelect} onExitComplete={onBraceletExitComplete} onReturnComplete={onBraceletReturnComplete} />
+  </>
 }
 
 function App() {
@@ -561,5 +561,7 @@ function App() {
     <AnimatePresence>{phase === 'LIVE' && showLiveHint && <motion.p className="live-hint" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: .45 }}>{interfaceCopy.liveHint}</motion.p>}</AnimatePresence>
   </main>
 }
+
+
 
 export default App
