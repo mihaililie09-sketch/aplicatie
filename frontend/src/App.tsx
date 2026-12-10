@@ -5,24 +5,10 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { AdditiveBlending, ACESFilmicToneMapping, AmbientLight, Bone, Box3, BufferGeometry, DirectionalLight, DoubleSide, Euler, Float32BufferAttribute, Group, HemisphereLight, Mesh, MeshBasicMaterial, PMREMGenerator, PointLight, Quaternion, Raycaster, SRGBColorSpace, SkinnedMesh, Vector3 } from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Activity, Cpu, Languages, ShoppingBag, UsersRound } from 'lucide-react'
+import { ShoppingBag } from 'lucide-react'
 import { Bracelet3D, type SceneTransitionPhase } from './components/Bracelet3D'
 import { destinations, interfaceCopy, pageCopy, type DestinationId } from './content'
 import './App.css'
-
-const navigationIcons = { device: Cpu, live: Activity, translate: Languages, about: UsersRound, shop: ShoppingBag } satisfies Record<DestinationId, typeof Cpu>
-
-function SectionNavigation({ active, onNavigate }: { active: number; onNavigate: (index: number) => void }) {
-  return <nav className="section-navigation" aria-label={interfaceCopy.navigation}>
-    {destinations.map((destination, index) => {
-      const Icon = navigationIcons[destination.id]
-      return <button key={destination.id} className={`section-navigation__item${active === index ? ' is-active' : ''}`} type="button" title={destination.label} aria-label={destination.label} aria-current={active === index ? 'page' : undefined} onClick={() => onNavigate(index)}>
-        <Icon size={19} strokeWidth={1.7} aria-hidden="true" />
-        <span className="section-navigation__tooltip" aria-hidden="true">{destination.label}</span>
-      </button>
-    })}
-  </nav>
-}
 
 function EditorialPage({ id }: { id: DestinationId }) {
   const content = pageCopy[id]
@@ -475,12 +461,15 @@ function App() {
     setPhase('RETURNING_HAND')
   }
   const goBack = () => {
-    if (phase !== 'LIVE') return
-    if (homeRoute.current >= 0) {
-      window.history.back()
+    if (phase === 'LIVE') {
+      if (homeRoute.current >= 0) {
+        window.history.back()
+        return
+      }
+      beginReturn(-1, 'replace')
       return
     }
-    beginReturn(-1, 'replace')
+    if (phase === 'HOME' && route >= 0) window.history.back()
   }
   const navigate = (index: number) => {
     if (phase !== 'HOME' && phase !== 'LIVE') return
@@ -552,12 +541,11 @@ function App() {
       <i aria-hidden="true" />
     </header>
     <AnimatePresence>
-      {phase === 'LIVE' && <motion.button className="back-button" onClick={goBack} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: .35 }}>
+      {(phase === 'LIVE' || (phase === 'HOME' && route >= 0)) && <motion.button className="back-button" onClick={goBack} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: .35 }}>
         <span aria-hidden="true">←</span> {interfaceCopy.back}
       </motion.button>}
     </AnimatePresence>
     <AnimatePresence mode="wait">{phase === 'HOME' && route >= 0 && <EditorialPage key={destinations[route].id} id={destinations[route].id} />}</AnimatePresence>
-    <SectionNavigation active={phase === 'LIVE' || phase === 'ENTERING_OVERLAP' || phase === 'ENTERING_HAND' || phase === 'ENTERING_BRACELET' ? 1 : selected} onNavigate={navigate} />
     <AnimatePresence>{phase === 'LIVE' && showLiveHint && <motion.p className="live-hint" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -5 }} transition={{ duration: .45 }}>{interfaceCopy.liveHint}</motion.p>}</AnimatePresence>
   </main>
 }
